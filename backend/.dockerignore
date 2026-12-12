@@ -1,0 +1,7 @@
+node_modules
+build
+tmp
+
+# Ningún .env entra en el contexto de construcción (tampoco .env.test ni el ejemplo).
+**/.env
+**/.env.*
