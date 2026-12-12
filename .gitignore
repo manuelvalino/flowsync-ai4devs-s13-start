@@ -1,0 +1,33 @@
+# Dependencias
+node_modules/
+**/node_modules/
+
+# Builds
+**/dist/
+**/build/
+
+# Entornos
+.env
+.env.local
+**/.env
+!**/.env.example
+
+# AdonisJS
+**/tmp/*
+!**/tmp/.gitkeep
+
+# Copias de producción (llevan datos personales reales; ver INC-0412)
+backups/
+
+# Cobertura / logs
+coverage/
+*.log
+
+# SO / editores
+.DS_Store
+.vscode/
+.idea/
+
+# Informes de `claude plugin eval` (rama s8/start-setup)
+evals/results/
+eval-harness/evals/results/
