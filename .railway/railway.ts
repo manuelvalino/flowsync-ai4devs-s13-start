@@ -13,7 +13,7 @@ import {
 } from "railway/iac";
 
 // Quien despliegue desde su fork cambia solo esta línea.
-const REPO = "LIDR-academy/flowsync-ai4devs-fundacional";
+const REPO = "manuelvalino/flowsync-ai4devs-s13-start";
 
 export default defineRailway(() => {
   const dbData = volume("db-data");
@@ -33,8 +33,9 @@ export default defineRailway(() => {
   });
 
   const api = service("api", {
-    // En backend/ está el Dockerfile.
-    source: github(REPO, { branch: "main", rootDirectory: "backend" }),
+    // En backend/ está el Dockerfile. La rama es `pipeline-mvl` mientras el
+    // trabajo no esté en `main`.
+    source: github(REPO, { branch: "pipeline-mvl", rootDirectory: "backend" }),
     healthcheck: "/",
     // Si sale con error, Railway no sigue con el despliegue. `--force` es lo que
     // permite migrar con NODE_ENV=production sin confirmación.
