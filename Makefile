@@ -14,7 +14,7 @@ BACKEND  := backend
 FRONTEND := frontend
 
 .DEFAULT_GOAL := help
-.PHONY: image image-run image-stop test-unit test-e2e ui test-ui test-web hooks help setup start install env db-up db-down migrate seed db-readonly copia-produccion test clean
+.PHONY: ci-lint image image-run image-stop test-unit test-e2e ui test-ui test-web hooks help setup start install env db-up db-down migrate seed db-readonly copia-produccion test clean
 
 # La ayuda se genera a partir de los comentarios `## ...` de cada target, para
 # que no haya un segundo listado que mantener a mano y que pueda divergir.
@@ -183,6 +183,18 @@ image-run: ## Arranca la imagen en segundo plano (puerto IMAGE_PORT, por defecto
 image-stop: ## Para y borra el contenedor de la imagen
 	@docker stop $(IMAGE_CONTAINER)
 	@docker rm $(IMAGE_CONTAINER)
+
+# ---------------------------------------------------------------------------
+# pipeline (ver .github/workflows/ci.yml)
+# ---------------------------------------------------------------------------
+
+# El mismo comando aquí, en el trabajo `lint-workflows` y en el hook
+# .claude/hooks/workflow-valido.sh, con la versión fijada: sin instalar nada,
+# solo Docker. La imagen trae además shellcheck, así que revisa los `run:`.
+# `--network none`: actionlint no necesita red y la raíz montada lleva ficheros
+# locales que no tienen que poder salir.
+ci-lint: ## Valida los workflows de .github/workflows/ con actionlint (en Docker)
+	@docker run --rm --network none -v "$(CURDIR)":/repo:ro -w /repo rhysd/actionlint:1.7.12 -color
 
 # ---------------------------------------------------------------------------
 # start
