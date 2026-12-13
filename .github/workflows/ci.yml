@@ -1,0 +1,236 @@
+# El pipeline del repositorio. Cinco trabajos, y cada uno responde a una sola
+# pregunta:
+#
+#   test            ¿la suite del backend pasa en una máquina limpia?
+#   image           ¿el artefacto se puede fabricar desde cero?
+#   lint-workflows  ¿los propios archivos de este directorio son válidos?
+#   infra-plan      ¿qué cambiaría en la infraestructura si esto se fusiona?
+#   infra-apply     aplica ese mismo plan cuando el pull request se fusiona.
+#
+# Lo que ya hacen otros no se repite aquí: el documento OpenAPI (`openapi.yml`),
+# la revisión con Claude (`revisor.yml`) y el catálogo en Chromatic
+# (`chromatic.yml`).
+#
+# `infra-plan` e `infra-apply` necesitan el secreto RAILWAY_TOKEN (Settings →
+# Secrets and variables → Actions): un token de proyecto de Railway para el
+# entorno de producción.
+#
+# Las acciones van fijadas a su SHA de commit, con la versión al lado: una
+# etiqueta se puede mover, un SHA no.
+name: ci
+
+# `closed` está por `infra-apply`: es el evento que llega cuando un pull request
+# se fusiona. Los tres primeros trabajos lo ignoran.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+  push:
+    branches: [main]
+
+# Sin permisos por defecto: cada trabajo declara los suyos.
+permissions: {}
+
+# Si llega otro push al mismo pull request o a la misma rama, solo interesa el
+# último. El cierre de un pull request va en un grupo propio (el id de la
+# ejecución): es cuando se aplica la infraestructura, y un `apply` a medias
+# cancelado por otra ejecución dejaría el entorno a medio cambiar.
+concurrency:
+  group: ci-${{ github.event.action == 'closed' && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: suite del backend
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      # Lo que `start/env.ts` exige y `.env.test` no trae. Ninguna es un secreto:
+      # `APP_KEY` solo existe durante esta ejecución y contra una base efímera.
+      #
+      # `NODE_ENV: test` además hace que las dos migraciones de `make test` vayan
+      # a `db-test`: aquí no hay `.env` ni variables de la base de desarrollo.
+      NODE_ENV: test
+      PORT: 3333
+      HOST: 127.0.0.1
+      LOG_LEVEL: silent
+      APP_KEY: clave-de-ci-sin-valor-secreto
+      APP_URL: http://127.0.0.1:3333
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Instalar dependencias del backend
+        run: npm ci
+        working-directory: backend
+
+      # El mismo comando que en local. `make test` levanta él mismo la base de
+      # pruebas con Docker Compose en el 54411: por eso no hay `services:` con
+      # PostgreSQL, que ocuparía ese puerto y haría fallar el arranque.
+      #
+      # `shell: bash` activa `pipefail`: sin él, el `tee` se tragaría el fallo.
+      - name: make test
+        shell: bash
+        run: make test 2>&1 | tee "$RUNNER_TEMP/make-test.log"
+
+      # También cuando la suite falla: saber cuántos pasaron sigue siendo útil.
+      - name: Resumen de la suite
+        if: always()
+        shell: bash
+        run: |
+          # La línea «Tests  N passed (M)» de Japa, sin los códigos de color.
+          linea=$(sed -E 's/\x1B\[[0-9;]*m//g' "$RUNNER_TEMP/make-test.log" 2>/dev/null \
+            | grep -E 'Tests[[:space:]:]+[0-9]+ [a-z]+.*\([0-9]+\)' | tail -n 1 || true)
+          {
+            echo "## Suite del backend"
+            if [ -n "$linea" ]; then
+              pasaron=$(grep -oE '[0-9]+ passed' <<<"$linea" | cut -d' ' -f1 || true)
+              echo "**Tests que pasaron: ${pasaron:-0}**"
+              echo
+              echo "\`$(sed -E 's/^[[:space:]]+//' <<<"$linea")\`"
+            else
+              echo "La suite no llegó a dar un recuento: mira el registro del paso \`make test\`."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  image:
+    name: imagen de la API
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Límite a propósito: este trabajo afirma que la imagen SE CONSTRUYE, no
+      # que arranque. No levanta el contenedor, así que en verde no dice nada de
+      # las variables de entorno, la conexión con la base ni las migraciones.
+      - name: make image
+        run: make image
+
+  lint-workflows:
+    name: workflows válidos
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: make ci-lint
+        run: make ci-lint
+
+  infra-plan:
+    name: plan de infraestructura
+    # Solo hacia la rama principal, que es la única en la que se aplica. Un PR
+    # desde un fork no recibe los secretos: se salta limpiamente.
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.action != 'closed' &&
+      github.event.pull_request.base.ref == github.event.repository.default_branch &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # `pull-requests: write` para publicar el plan como comentario. Sin
+    # `id-token: write`: el comentario lo firma `github-actions`, no el bot de
+    # Railway.
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      # `paths:` en el disparador filtraría los cinco trabajos, no solo este; por
+      # eso se pregunta aquí. `previous_filename` cubre los ficheros que se
+      # mueven FUERA de `.railway/`.
+      - name: ¿El pull request toca .railway/?
+        id: cambios
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          ficheros=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" \
+            --jq '.[] | .filename, (.previous_filename // empty)')
+          if grep -q '^\.railway/' <<<"$ficheros"; then
+            echo "infra=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "infra=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.cambios.outputs.infra == 'true'
+
+      # La acción solo instala dependencias desde la raíz, y aquí el SDK
+      # `railway/iac` vive en `.railway/package.json`.
+      - name: Instalar el SDK de Railway
+        if: steps.cambios.outputs.infra == 'true'
+        run: npm ci --prefix .railway
+
+      # `cli-version` fijada: por defecto la acción instala `latest`.
+      - uses: railwayapp/config@9e17d413dbe219f19d62538d9c06b5dbb5e9abf8 # v1.2.0
+        if: steps.cambios.outputs.infra == 'true'
+        with:
+          command: plan
+          railway-token: ${{ secrets.RAILWAY_TOKEN }}
+          cli-version: 5.54.0
+
+  infra-apply:
+    name: aplicar el plan
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.action == 'closed' &&
+      github.event.pull_request.merged &&
+      github.event.pull_request.base.ref == github.event.repository.default_branch &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # `actions: read` para descargar el plan que subió `infra-plan`;
+    # `pull-requests: read` para preguntar qué ficheros tocaba.
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    # Dos fusiones seguidas se aplican de una en una, y ninguna se interrumpe.
+    concurrency:
+      group: ci-infra-apply
+      cancel-in-progress: false
+    steps:
+      - name: ¿El pull request toca .railway/?
+        id: cambios
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          ficheros=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" \
+            --jq '.[] | .filename, (.previous_filename // empty)')
+          if grep -q '^\.railway/' <<<"$ficheros"; then
+            echo "infra=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "infra=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.cambios.outputs.infra == 'true'
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+
+      # Aplica el plan guardado por `infra-plan`, sin recalcularlo: si el entorno
+      # o `.railway/` cambiaron desde entonces, falla.
+      #
+      # Fusionar es aprobar, también lo destructivo: si el plan borra recursos o
+      # variables se aplica igual, así que el aviso del comentario se lee antes.
+      - uses: railwayapp/config@9e17d413dbe219f19d62538d9c06b5dbb5e9abf8 # v1.2.0
+        if: steps.cambios.outputs.infra == 'true'
+        with:
+          command: apply
+          railway-token: ${{ secrets.RAILWAY_TOKEN }}
+          cli-version: 5.54.0
