@@ -16,7 +16,9 @@ import {
 const REPO = "manuelvalino/flowsync-ai4devs-s13-start";
 
 export default defineRailway(() => {
-  const dbData = volume("db-data");
+  // Los valores que Railway le puso al crearlo. Si no se declaran, `plan` los
+  // trata como un cambio destructivo (quiere dejarlos en null).
+  const dbData = volume("db-data", { region: "iad", sizeMB: 500 });
 
   const db = service("db", {
     // La misma imagen que compose.yaml, no la plantilla de Postgres de Railway.
